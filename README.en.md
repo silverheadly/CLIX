@@ -56,6 +56,7 @@ Built with **Rust**, **eframe/egui**, and **sing-box 1.14.x** · Compact `328×4
 - **Cloudflare WARP (`usque/tunnel`)** — built-in `tunnel.exe` integration with configurable `ENDPOINT`, `SNI`, `HTTP/2`, and automatic re-registration in the `WARP` tab.
 - **Accurate latency checks** — measures RTT via `SOCKS5 CONNECT` (RFC 1928/1929) through the `control-in` inbound, and when the core is stopped uses a direct Windows socket bound to the physical interface (`IP_UNICAST_IF`) to avoid fake `1 ms` replies from third-party TUN adapters.
 - **Split tunneling (`APPS`)** — `EXCLUDE` mode (bypass tunnel) and `ONLY` mode (whitelist `WLIST`: route only selected apps through the tunnel), with fast process search and icons.
+- **RU traffic bypass (`direct`, enabled by default)** — `ИСКЛЮЧАТЬ РФ-ТРАФИК (DIRECT)` toggle at the top of `# СЕРВИС` (`< OPT`) routes `.ru`, `.рф`, `.su`, `.xn--p1ai` (plus locally cached `geoip-ru` / `geosite-category-ru` `.srs` rulesets in `ruleset/`) directly outside VPN and WARP, resolving via `local-dns`.
 - **Themes & animations** — dynamic palette derived from a single HEX accent (`PHOSPHOR`, `AMBER`, `CYAN`, `CRIMSON`, `MONO`, or custom color), procedural 3D SDF ASCII art on every screen, and a smooth animations toggle.
 - **Low resource footprint** — hiding to the system tray trims the working set and stops repaints (`0% CPU` in the background).
 - **Privacy by default** — sends a neutral `X-Device-Model: CLIX Desktop` header on subscription requests (no motherboard/DMI model).
@@ -120,7 +121,8 @@ powershell -ExecutionPolicy Bypass -File scripts\pack_release.ps1
 
 ### Latest Build (2026-12-29)
 - Added `ИСКЛЮЧАТЬ РФ-ТРАФИК (DIRECT)` toggle (`bypass_ru`, enabled by default `true`) as the first item under `# СЕРВИС` in `< OPT`: routes `.ru`, `.рф`, `.su`, `.xn--p1ai` (plus locally cached `geoip-ru` / `geosite-category-ru` `.srs` rulesets prefetched directly in the background into `ruleset/`) to `direct` and resolves them via `local-dns`, preserving the strict `control-in → sniff → hijack-dns → INFRA_NAMES → bypass_ru` rule order.
-- Tests: `95 passed; 0 failed; 3 ignored` · `portable\clix.exe`: `4 033 024` bytes · MD5 `ED72CC085042E7A8DF4E2FD70C0AC464`.
+- Removed the `# СТАТУС` header in `< WARP` (status rows `LINK:`, `TUN:`, `ENDPOINT:` remain directly below the settings).
+- Tests: `95 passed; 0 failed; 3 ignored` · `portable\clix.exe`: `4 033 024` bytes · MD5 `C92450AAD3EA8B39119048908FD5ADBB`.
 
 ---
 

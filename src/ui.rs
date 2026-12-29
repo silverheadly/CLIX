@@ -2939,7 +2939,7 @@ impl App {
     /// WARP: «< WARP» / PING / UPD в верхней сетке, ASCII-кнопка
     /// OFF/ON с круговым радаром слева (строка IP убрана), прокручиваемый блок
     /// настроек WARP (поля endpoint / SNI с префиксом `> `, HTTP/2, перерегистрация)
-    /// и секция «# СТАТУС» (LINK / TUN / ENDPOINT) ниже них, плюс LOGS внизу.
+    /// и строки состояния (LINK / TUN / ENDPOINT) ниже них, плюс LOGS внизу.
     /// Две короткие фирменные черты: под навигацией и над LOGS; отступы
     /// «UPD → черта → OFF → первая строка контента» такие же, как на VPN.
     fn draw_term_warp(&mut self, ui: &mut Ui, ctx: &Context, origin: Pos2, clip: Rect, time: f64) {
@@ -3158,10 +3158,9 @@ impl App {
                     do_rereg = true;
                 }
 
-                // ===== СТАТУС =====
-                let _ = text_left(bp, cx, cy(y_status), "# СТАТУС", &f_md, pal().accent);
+                // Строки состояния без заголовка `# СТАТУС`.
                 for (i, (key, val, col)) in rows.iter().enumerate() {
-                    let y_row = y_status + (i as f32 + 1.0) * HOME_ROW_H;
+                    let y_row = y_status + (i as f32) * HOME_ROW_H;
                     let row_cy = cy(y_row);
                     let kw = text_left(bp, cx, row_cy, key, &f_md, C_WHITE);
                     // Значения выводим целиком (ENDPOINT с полным IP:PORT без
@@ -5301,8 +5300,8 @@ mod accent_tests {
         );
         assert!(opt_texts.iter().any(|(t, _)| t == "# ИНТЕРФЕЙС"));
 
-        // 2. `< WARP` renders settings first (no `# WARP`, no `ENDPOINT`/`SNI` labels)
-        //    and places `# СТАТУС` below them.
+        // 2. `< WARP` renders settings first (no `# WARP`, no `ENDPOINT`/`SNI` labels,
+        //    no `# СТАТУС` header) and places status rows below them.
         app.tab = 1;
         app.warp_scroll = 0.0;
         let ep_id = Id::new("warp-endpoint");
@@ -5319,6 +5318,7 @@ mod accent_tests {
         assert!(!warp_texts.iter().any(|(t, _)| t == "# WARP"));
         assert!(!warp_texts.iter().any(|(t, _)| t == "ENDPOINT"));
         assert!(!warp_texts.iter().any(|(t, _)| t == "SNI"));
+        assert!(!warp_texts.iter().any(|(t, _)| t == "# СТАТУС"));
         let y_of = |needle: &str| {
             warp_texts
                 .iter()
@@ -5330,8 +5330,8 @@ mod accent_tests {
         let y_sni = y_of("cloudflare.com");
         let y_http2 = y_of("HTTP/2 (TCP ВМЕСТО QUIC)");
         let y_rereg = y_of("ПЕРЕРЕГИСТРИРОВАТЬ WARP");
-        let y_status = y_of("# СТАТУС");
-        assert!(y_ep < y_sni && y_sni < y_http2 && y_http2 < y_rereg && y_rereg < y_status);
+        let y_link = y_of("LINK:");
+        assert!(y_ep < y_sni && y_sni < y_http2 && y_http2 < y_rereg && y_rereg < y_link);
         assert!(ctx.memory(|m| m.has_focus(ep_id)));
 
         // 3. Scrolling down moves `warp-endpoint` out of the visible viewport and surrenders focus.
