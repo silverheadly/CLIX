@@ -273,10 +273,25 @@ impl Default for AppSettings {
     }
 }
 
+/// Атомарно записать `settings.json` (создав корневой каталог, права `0o600`).
+fn write_settings_file(s: &AppSettings) -> Result<(), String> {
+    ensure_root_dirs();
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    try_write_utf8(&settings_path(), &text).map_err(|e| format!("settings.json: {}", e))
+}
+
 fn load_settings_unlocked() -> AppSettings {
-    fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+    let raw = match fs::read_to_string(settings_path()) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Чистый запуск: значения по умолчанию + создание файла.
+            let d = AppSettings::default();
+            let _ = write_settings_file(&d);
+            return d;
+        }
+        Err(_) => None,
+    };
+    raw.and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .map(|mut s| {
             let ep = s.warp_endpoint.trim();
             if ep.parse::<std::net::Ipv4Addr>().is_err() {
@@ -305,9 +320,7 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(s: &AppSettings) -> Result<(), String> {
     let _guard = SETTINGS_LOCK.write().unwrap_or_else(|e| e.into_inner());
-    ensure_root_dirs();
-    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    try_write_utf8(&settings_path(), &text).map_err(|e| format!("settings.json: {}", e))
+    write_settings_file(s)
 }
 
 fn valid_host_like(s: &str) -> bool {
@@ -358,8 +371,7 @@ pub fn apply_warp_settings(s: &AppSettings) -> Result<(), String> {
     merged.warp_endpoint = endpoint;
     merged.warp_sni = sni;
     merged.warp_http2 = s.warp_http2;
-    let text = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-    try_write_utf8(&settings_path(), &text).map_err(|e| format!("settings.json: {}", e))
+    write_settings_file(&merged)
 }
 
 /// Перерегистрирует WARP (`usque register -a`), затем заново применяет

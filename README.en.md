@@ -42,7 +42,7 @@ Built with **Rust**, **eframe/egui**, and **sing-box 1.14.x** · Compact `328×4
 
 ## Download & Run (Windows)
 
-1. Go to **[Releases](https://github.com/silverheadly/CLIX/releases/latest)** and download `CLIX-v0.1.0-windows-x64.zip`.
+1. Go to **[Releases](https://github.com/silverheadly/CLIX/releases/latest)** and download `CLIX-v0.1.0-win64-portable.zip`.
 2. Extract the archive to any folder (e.g. `C:\Apps\CLIX`).
 3. Run `clix.exe` **as administrator** (required to create the TUN interface and manage routes).
 

@@ -756,10 +756,28 @@ impl Default for AppSettings {
     }
 }
 
+/// Атомарно записать `settings.json` (создав корневой каталог при необходимости).
+fn write_settings_file(s: &AppSettings) -> Result<(), String> {
+    ensure_root_dirs();
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    let path = settings_path();
+    try_write_utf8(&path, &text).map_err(|e| format!("settings.json: {}", e))?;
+    harden_file_dacl(&path, false);
+    Ok(())
+}
+
 fn load_settings_unlocked() -> AppSettings {
-    fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+    let raw = match fs::read_to_string(settings_path()) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Чистый запуск: инициализируем значениями по умолчанию и создаём файл.
+            let d = AppSettings::default();
+            let _ = write_settings_file(&d);
+            return d;
+        }
+        Err(_) => None,
+    };
+    raw.and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .map(|mut s| {
             let ep = s.warp_endpoint.trim();
             if ep.parse::<std::net::Ipv4Addr>().is_err() {
@@ -788,8 +806,7 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(s: &AppSettings) -> Result<(), String> {
     let _guard = SETTINGS_LOCK.write().unwrap_or_else(|e| e.into_inner());
-    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    try_write_utf8(&settings_path(), &text).map_err(|e| format!("settings.json: {}", e))
+    write_settings_file(s)
 }
 
 fn valid_host_like(s: &str) -> bool {
@@ -839,8 +856,7 @@ pub fn apply_warp_settings(s: &AppSettings) -> Result<(), String> {
     merged.warp_endpoint = endpoint;
     merged.warp_sni = sni;
     merged.warp_http2 = s.warp_http2;
-    let text = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-    try_write_utf8(&settings_path(), &text).map_err(|e| format!("settings.json: {}", e))
+    write_settings_file(&merged)
 }
 
 pub fn warp_reregister(s: &AppSettings) -> Result<(), String> {
@@ -4810,6 +4826,41 @@ mod happ_list_tests {
         let ms_auth_fail = ping_via_socks5(port2, Some(("clix", "wrong")), "1.1.1.1", 443, 1500);
         assert_eq!(ms_auth_fail, Some(-1));
         server2.join().unwrap();
+    }
+
+    #[test]
+    fn clean_start_creates_settings_json_with_defaults() {
+        use super::{load_settings, save_settings, settings_path, AppSettings, TEST_ROOT_LOCK};
+        let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("CLIX_ROOT");
+        let tmp = std::env::temp_dir().join(format!("clix-clean-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::env::set_var("CLIX_ROOT", tmp.join("nested"));
+
+        let existed_before = settings_path().exists();
+        let loaded = load_settings();
+        let created = settings_path().exists();
+        let defaults = AppSettings::default();
+
+        // Повторная чистая загрузка + сохранение режима туннеля без ошибки.
+        let _ = std::fs::remove_file(settings_path());
+        let mut s = load_settings();
+        s.last_tunnel_mode = "warp".into();
+        let save_res = save_settings(&s);
+        let reloaded = load_settings();
+
+        match prev {
+            Some(v) => std::env::set_var("CLIX_ROOT", v),
+            None => std::env::remove_var("CLIX_ROOT"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(!existed_before);
+        assert!(created, "settings.json must be auto-created");
+        assert_eq!(loaded.warp_endpoint, defaults.warp_endpoint);
+        assert_eq!(loaded.last_tunnel_mode, "vpn");
+        assert!(save_res.is_ok(), "{:?}", save_res);
+        assert_eq!(reloaded.last_tunnel_mode, "warp");
     }
 
     #[test]

@@ -42,7 +42,7 @@
 
 ## Скачать и запустить (Windows)
 
-1. Перейдите в раздел **[Releases](https://github.com/silverheadly/CLIX/releases/latest)** и скачайте архив `CLIX-v0.1.0-windows-x64.zip`.
+1. Перейдите в раздел **[Releases](https://github.com/silverheadly/CLIX/releases/latest)** и скачайте архив `CLIX-v0.1.0-win64-portable.zip`.
 2. Распакуйте архив в удобную папку (например, `C:\Apps\CLIX`).
 3. Запустите `clix.exe` **от имени администратора** (необходимо для создания TUN-интерфейса и управления маршрутами).
 
