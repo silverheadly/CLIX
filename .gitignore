@@ -1,0 +1,59 @@
+# Build artifacts
+/target/
+/dist/
+portable/
+*.d
+*.pdb
+
+# Backup and temporary files
+.clix-*
+*.old
+*.old.*
+*.bak
+*.tmp
+*.tmp.*
+*.swp
+*.pid
+extrachat.txt
+
+# Logs and generated wrappers/archives
+*.log
+*.log.*
+*.cmd
+*.zip
+
+# Personal configs, subscriptions, accounts, and runtime state
+config.json
+settings.json
+state.json
+tray.ini
+vpn-servers.json
+vpn-userinfo.json
+vpn-config.json
+vpn-config.check*.json
+vpn-source.txt
+vpn-provider.txt
+vpn-selected.txt
+vpn-active-server.txt
+direct-apps.txt
+wgcf-account.toml
+wgcf-profile.conf
+
+# Portable runtime data and binaries
+portable/config.json
+portable/sing-box/config.json
+portable/*.cmd
+portable/sing-box/*.cmd
+portable/clix.exe
+portable/tunnel.exe
+portable/sing-box/sing-box.exe
+portable/sing-box/libcronet.dll
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Markdown: only public READMEs
+*.md
+!README.md
+!README.en.md
