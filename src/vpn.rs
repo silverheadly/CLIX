@@ -3965,6 +3965,107 @@ fn filter_happ_app_names(raw_names: &[String]) -> Vec<String> {
     out
 }
 
+/// РФ-суффиксы доменов, уходящие в `direct` при `bypass_ru` (мгновенные локальные правила).
+const RU_DOMAIN_SUFFIXES: &[&str] = &[".ru", ".рф", ".su", ".xn--p1ai"];
+pub const RU_GEOIP_TAG: &str = "geoip-ru";
+pub const RU_GEOSITE_TAG: &str = "geosite-category-ru";
+
+static RU_RULESET_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Каталог кеша `.srs`-баз РФ (`<root>/ruleset`); задаётся бэкендом один раз.
+pub fn set_ru_ruleset_dir(dir: std::path::PathBuf) {
+    let _ = RU_RULESET_DIR.set(dir);
+}
+
+/// Имя файла кеша для базы РФ (`geoip-ru.srs` / `geosite-category-ru.srs`).
+pub fn ru_ruleset_file(tag: &str) -> Option<std::path::PathBuf> {
+    RU_RULESET_DIR.get().map(|d| d.join(format!("{}.srs", tag)))
+}
+
+#[cfg(not(test))]
+const RU_RULESET_URLS: &[(&str, &str)] = &[
+    (
+        RU_GEOIP_TAG,
+        "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
+    ),
+    (
+        RU_GEOSITE_TAG,
+        "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
+    ),
+];
+
+/// Фоновая (best-effort) загрузка баз РФ в `ruleset/` напрямую (`curl`, мимо
+/// конфигурации sing-box): раз в 7 дней, атомарно, с проверкой размера. Любая
+/// ошибка молча игнорируется — конфиг без баз остаётся рабочим (`domain_suffix`).
+/// Свежие базы подхватываются при следующем (пере)подключении туннеля.
+#[cfg(not(test))]
+pub fn prefetch_ru_rulesets() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let Some(dir) = RU_RULESET_DIR.get().cloned() else {
+        return;
+    };
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        for (tag, url) in RU_RULESET_URLS {
+            let dst = dir.join(format!("{}.srs", tag));
+            let fresh = std::fs::metadata(&dst)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|e| e.as_secs() < 7 * 24 * 3600)
+                .unwrap_or(false);
+            if fresh {
+                continue;
+            }
+            let tmp = dir.join(format!("{}.srs.part", tag));
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args(["-fsSL", "--connect-timeout", "10", "--max-time", "90", "-o"])
+                .arg(&tmp)
+                .arg(url);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let ok = cmd.output().map(|o| o.status.success()).unwrap_or(false);
+            let good = ok && std::fs::metadata(&tmp).map(|m| m.len() > 16).unwrap_or(false);
+            if good {
+                let _ = std::fs::rename(&tmp, &dst);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        BUSY.store(false, Ordering::SeqCst);
+    });
+}
+
+#[cfg(test)]
+pub fn prefetch_ru_rulesets() {}
+
+/// Локальные rule_set РФ, подключаемые ТОЛЬКО если база уже скачана приложением
+/// (`ruleset/*.srs`, скачивание — напрямую в фоне). Удалённый rule_set в конфиге
+/// без кеша на холодном старте/без доступа к GitHub валит запуск `sing-box`
+/// (`initial rule-set`), поэтому без кеша остаются только `domain_suffix`-правила.
+fn ru_rule_sets() -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    for tag in [RU_GEOIP_TAG, RU_GEOSITE_TAG] {
+        if let Some(p) = ru_ruleset_file(tag) {
+            if std::fs::metadata(&p).map(|m| m.len() > 16).unwrap_or(false) {
+                out.push((
+                    tag,
+                    json!({"type": "local", "tag": tag, "format": "binary",
+                           "path": p.to_string_lossy()}),
+                ));
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_config(
     mut outbounds: Vec<Value>,
@@ -3975,6 +4076,7 @@ fn build_config(
     mtu: u16,
     happ_out: Option<(&str, &[String])>,
     whitelist_apps: Option<Vec<Value>>,
+    bypass_ru: bool,
 ) -> Value {
     let happ_names: Vec<Value> = happ_out
         .map(|(_, via_happ)| {
@@ -4016,6 +4118,14 @@ fn build_config(
             "process_name": direct_names.clone(),
             "server": "local-dns"
         }));
+    }
+    // РФ-домены резолвим напрямую через local-dns (локальные CDN-адреса).
+    let ru_sets = if bypass_ru { ru_rule_sets() } else { Vec::new() };
+    if bypass_ru {
+        dns_rules.push(json!({"domain_suffix": RU_DOMAIN_SUFFIXES, "server": "local-dns"}));
+        if ru_sets.iter().any(|(t, _)| *t == RU_GEOSITE_TAG) {
+            dns_rules.push(json!({"rule_set": [RU_GEOSITE_TAG], "server": "local-dns"}));
+        }
     }
     if let Some((tag, _)) = happ_out {
         if !happ_names.is_empty() {
@@ -4071,6 +4181,14 @@ fn build_config(
     if !direct_names.is_empty() {
         rules.push(json!({"process_name": direct_names, "outbound": "direct"}));
     }
+    // Исключение РФ-трафика: строго ПОСЛЕ control-in / sniff / hijack-dns / INFRA direct.
+    if bypass_ru {
+        rules.push(json!({"domain_suffix": RU_DOMAIN_SUFFIXES, "outbound": "direct"}));
+        if !ru_sets.is_empty() {
+            let tags: Vec<&str> = ru_sets.iter().map(|(t, _)| *t).collect();
+            rules.push(json!({"rule_set": tags, "outbound": "direct"}));
+        }
+    }
     if let Some((tag, _)) = happ_out {
         if !happ_names.is_empty() {
             rules.push(json!({"process_name": happ_names, "outbound": tag}));
@@ -4081,6 +4199,15 @@ fn build_config(
         if !vpn_names.is_empty() {
             rules.push(json!({"process_name": vpn_names, "outbound": final_out}));
         }
+    }
+    let mut route = json!({
+        "auto_detect_interface": true,
+        "default_domain_resolver": "local-dns",
+        "final": route_final,
+        "rules": rules
+    });
+    if !ru_sets.is_empty() {
+        route["rule_set"] = Value::Array(ru_sets.into_iter().map(|(_, v)| v).collect());
     }
     json!({
         "log": {"level": "warn", "timestamp": true},
@@ -4101,12 +4228,7 @@ fn build_config(
             }
         ],
         "outbounds": outbounds,
-        "route": {
-            "auto_detect_interface": true,
-            "default_domain_resolver": "local-dns",
-            "final": route_final,
-            "rules": rules
-        }
+        "route": route
     })
 }
 
@@ -4119,7 +4241,7 @@ pub fn build_warp_config(user_apps: &[String]) -> String {
 /// должны идти мимо TUN (например, конкретный выбранный WARP endpoint).
 #[cfg(test)]
 pub fn build_warp_config_with_excludes(user_apps: &[String], extra_excludes: &[String]) -> String {
-    build_warp_config_with_excludes_mode(user_apps, extra_excludes, false)
+    build_warp_config_with_excludes_mode(user_apps, extra_excludes, false, false)
 }
 
 /// Как `build_warp_config_with_excludes`, но с поддержкой режима белого списка (`WLIST`).
@@ -4128,8 +4250,9 @@ pub fn build_warp_config_with_excludes_mode(
     user_apps: &[String],
     extra_excludes: &[String],
     whitelist_mode: bool,
+    bypass_ru: bool,
 ) -> String {
-    build_warp_config_with_happ_mode(user_apps, extra_excludes, None, &[], whitelist_mode)
+    build_warp_config_with_happ_mode(user_apps, extra_excludes, None, &[], whitelist_mode, bypass_ru)
 }
 
 /// Полный вариант WARP-конфига с опциональной передачей трафика в локальный
@@ -4140,7 +4263,7 @@ pub fn build_warp_config_full(
     extra_excludes: &[String],
     happ_proxy_port: Option<u16>,
 ) -> String {
-    build_warp_config_with_happ_mode(user_apps, extra_excludes, happ_proxy_port, &[], false)
+    build_warp_config_with_happ_mode(user_apps, extra_excludes, happ_proxy_port, &[], false, false)
 }
 
 /// Как `build_warp_config_full`, но с поддержкой режима белого списка (`WLIST`).
@@ -4149,6 +4272,7 @@ pub fn build_warp_config_full_mode(
     extra_excludes: &[String],
     happ_proxy_port: Option<u16>,
     whitelist_mode: bool,
+    bypass_ru: bool,
 ) -> String {
     build_warp_config_with_happ_mode(
         user_apps,
@@ -4156,6 +4280,7 @@ pub fn build_warp_config_full_mode(
         happ_proxy_port,
         &[],
         whitelist_mode,
+        bypass_ru,
     )
 }
 
@@ -4168,7 +4293,14 @@ pub fn build_warp_config_with_happ(
     happ_proxy_port: Option<u16>,
     via_happ_names: &[String],
 ) -> String {
-    build_warp_config_with_happ_mode(user_apps, extra_excludes, happ_proxy_port, via_happ_names, false)
+    build_warp_config_with_happ_mode(
+        user_apps,
+        extra_excludes,
+        happ_proxy_port,
+        via_happ_names,
+        false,
+        false,
+    )
 }
 
 /// Как `build_warp_config_with_happ`, но с поддержкой режима белого списка (`WLIST`).
@@ -4178,6 +4310,7 @@ pub fn build_warp_config_with_happ_mode(
     happ_proxy_port: Option<u16>,
     via_happ_names: &[String],
     whitelist_mode: bool,
+    bypass_ru: bool,
 ) -> String {
     let mut outbounds = vec![json!({
         "type": "socks", "tag": "warp",
@@ -4209,6 +4342,7 @@ pub fn build_warp_config_with_happ_mode(
         TUN_MTU_WARP,
         happ_out,
         whitelist_apps,
+        bypass_ru,
     )
     .to_string()
 }
@@ -4426,6 +4560,7 @@ pub fn build_vpn_config_with_outbound_mode(
     outbound: &Value,
     user_apps: &[String],
     whitelist_mode: bool,
+    bypass_ru: bool,
 ) -> Result<String, String> {
     // Строгая нормализация под схему sing-box 1.14: убираем неизвестные поля
     // (spider_x и т.п.), чиним flow/транспорт/multiplex; неподдерживаемый
@@ -4489,6 +4624,7 @@ pub fn build_vpn_config_with_outbound_mode(
         tun_mtu,
         None,
         whitelist_apps,
+        bypass_ru,
     );
     if let Some(ep) = endpoint {
         if let Value::Object(ref mut m) = cfg {
@@ -4500,17 +4636,18 @@ pub fn build_vpn_config_with_outbound_mode(
 
 #[cfg(test)]
 pub fn build_vpn_config(server: &VpnServer, user_apps: &[String]) -> Result<String, String> {
-    build_vpn_config_with_mode(server, user_apps, false)
+    build_vpn_config_with_mode(server, user_apps, false, false)
 }
 
 pub fn build_vpn_config_with_mode(
     server: &VpnServer,
     user_apps: &[String],
     whitelist_mode: bool,
+    bypass_ru: bool,
 ) -> Result<String, String> {
     let ob: Value = serde_json::from_str(&server.outbound_json)
         .map_err(|e| format!("конфиг сервера повреждён: {}", e))?;
-    build_vpn_config_with_outbound_mode(&ob, user_apps, whitelist_mode)
+    build_vpn_config_with_outbound_mode(&ob, user_apps, whitelist_mode, bypass_ru)
 }
 
 /// Разобранный ответ `https://www.cloudflare.com/cdn-cgi/trace`.
@@ -6302,7 +6439,7 @@ proxies:
         };
 
         // 1. Включённый WLIST с пустым списком приложений.
-        let vpn_empty_str = build_vpn_config_with_mode(&server, &[], true).unwrap();
+        let vpn_empty_str = build_vpn_config_with_mode(&server, &[], true, false).unwrap();
         let vpn_empty: Value = serde_json::from_str(&vpn_empty_str).unwrap();
         assert_eq!(vpn_empty["route"]["final"], "direct");
         assert_eq!(vpn_empty["dns"]["final"], "local-dns");
@@ -6349,7 +6486,7 @@ proxies:
             "tunnel.exe".to_string(),
             "FIREFOX.EXE".to_string(),
         ];
-        let vpn_pop_str = build_vpn_config_with_mode(&server, &user_apps, true).unwrap();
+        let vpn_pop_str = build_vpn_config_with_mode(&server, &user_apps, true, false).unwrap();
         let vpn_pop: Value = serde_json::from_str(&vpn_pop_str).unwrap();
         let prules = vpn_pop["route"]["rules"].as_array().unwrap();
         let proxy_rule = prules
@@ -6397,7 +6534,7 @@ proxies:
         }
 
         // 3. WARP-конфиг в режиме WLIST (пустой и заполненный, с Happ и без).
-        let warp_empty_str = build_warp_config_with_excludes_mode(&[], &[], true);
+        let warp_empty_str = build_warp_config_with_excludes_mode(&[], &[], true, false);
         let warp_empty: Value = serde_json::from_str(&warp_empty_str).unwrap();
         assert_eq!(warp_empty["route"]["final"], "direct");
         assert_eq!(warp_empty["dns"]["final"], "local-dns");
@@ -6407,6 +6544,7 @@ proxies:
             Some(10808),
             &["example-app.exe".to_string()],
             true,
+            false,
         );
         let warp_happ: Value = serde_json::from_str(&warp_happ_str).unwrap();
         assert_eq!(warp_happ["route"]["final"], "direct");
@@ -6448,6 +6586,117 @@ proxies:
                 );
             }
         }
+    }
+
+    #[test]
+    fn bypass_ru_routes_ru_traffic_direct_in_order_and_passes_singbox_check() {
+        let server = VpnServer {
+            name: "RuTest".into(),
+            typ: "vless".into(),
+            host: "203.0.113.10".into(),
+            port: 443,
+            outbound_json: json!({
+                "type": "vless", "tag": "proxy",
+                "server": "203.0.113.10", "server_port": 443,
+                "uuid": "00000000-0000-0000-0000-000000000001",
+                "tls": {"enabled": true, "server_name": "example.com",
+                        "utls": {"enabled": true, "fingerprint": "chrome"}}
+            })
+            .to_string(),
+            ping_ms: -1,
+        };
+        let sb = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("portable")
+            .join("sing-box")
+            .join(if cfg!(windows) { "sing-box.exe" } else { "sing-box" });
+
+        // Без скачанных баз: только domain_suffix-правила, rule_set отсутствует.
+        let plain_str = build_vpn_config_with_mode(&server, &[], false, true).unwrap();
+        let plain: Value = serde_json::from_str(&plain_str).unwrap();
+        assert!(plain["route"].get("rule_set").is_none());
+
+        // С локальными базами (компилируем крошечные .srs встроенным sing-box).
+        let dir = std::env::temp_dir().join(format!("clix-ru-rs-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut with_sets = false;
+        if sb.exists() {
+            for (tag, src) in [
+                (RU_GEOIP_TAG, json!({"version": 3, "rules": [{"ip_cidr": ["5.45.192.0/18"]}]})),
+                (RU_GEOSITE_TAG, json!({"version": 3, "rules": [{"domain_suffix": ["yandex.net"]}]})),
+            ] {
+                let js = dir.join(format!("{}.json", tag));
+                std::fs::write(&js, src.to_string()).unwrap();
+                let st = std::process::Command::new(&sb)
+                    .args(["rule-set", "compile", "-o"])
+                    .arg(dir.join(format!("{}.srs", tag)))
+                    .arg(&js)
+                    .output()
+                    .expect("sing-box rule-set compile");
+                assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            }
+            set_ru_ruleset_dir(dir.clone());
+            with_sets = ru_ruleset_file(RU_GEOIP_TAG).map(|p| p.starts_with(&dir)).unwrap_or(false);
+        }
+
+        let vpn_str = build_vpn_config_with_mode(&server, &["firefox.exe".into()], false, true).unwrap();
+        let warp_str = build_warp_config_with_happ_mode(&[], &[], Some(10808), &["x.exe".into()], false, true);
+        let wl_str = build_vpn_config_with_mode(&server, &["firefox.exe".into()], true, true).unwrap();
+        let off_str = build_vpn_config_with_mode(&server, &[], false, false).unwrap();
+        let off: Value = serde_json::from_str(&off_str).unwrap();
+        assert!(!off["route"]["rules"].to_string().contains("\"xn--p1ai\"")
+            && !off["route"]["rules"].to_string().contains(".xn--p1ai"));
+
+        for (label, cfg_str) in [("vpn", &vpn_str), ("warp", &warp_str), ("wl", &wl_str)] {
+            let cfg: Value = serde_json::from_str(cfg_str).unwrap();
+            let rules = cfg["route"]["rules"].as_array().unwrap();
+            assert_eq!(rules[0]["inbound"][0], CONTROL_INBOUND_TAG, "{}", label);
+            assert_eq!(rules[1]["action"], "sniff");
+            assert_eq!(rules[2]["action"], "hijack-dns");
+            let infra = rules
+                .iter()
+                .position(|r| r.get("process_name").is_some() && r["outbound"] == "direct")
+                .expect("infra direct rule");
+            let ru = rules
+                .iter()
+                .position(|r| r.get("domain_suffix").is_some())
+                .expect("ru rule");
+            assert!(infra < ru, "{}: infra must precede ru", label);
+            assert_eq!(rules[ru]["outbound"], "direct");
+            let suffixes = rules[ru]["domain_suffix"].to_string();
+            for s in [".ru", ".su", ".xn--p1ai"] {
+                assert!(suffixes.contains(s));
+            }
+            let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+            let dns_ru = dns_rules
+                .iter()
+                .find(|r| r.get("domain_suffix").is_some())
+                .expect("ru dns rule");
+            assert_eq!(dns_ru["server"], "local-dns");
+            if with_sets {
+                assert_eq!(cfg["route"]["rule_set"].as_array().unwrap().len(), 2);
+                assert!(rules.iter().any(|r| r.get("rule_set").is_some() && r["outbound"] == "direct"));
+            }
+        }
+        if sb.exists() {
+            for (label, cfg_str) in [("ru-plain", &plain_str), ("ru-vpn", &vpn_str), ("ru-warp", &warp_str), ("ru-wl", &wl_str)] {
+                let tmp = std::env::temp_dir().join(format!("clix-ru-{}-{}.json", label, std::process::id()));
+                std::fs::write(&tmp, cfg_str).unwrap();
+                let out = std::process::Command::new(&sb)
+                    .arg("check")
+                    .arg("-c")
+                    .arg(&tmp)
+                    .output()
+                    .expect("run sing-box check");
+                let _ = std::fs::remove_file(&tmp);
+                assert!(
+                    out.status.success(),
+                    "sing-box check failed for {}: {}",
+                    label,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

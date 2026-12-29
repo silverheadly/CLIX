@@ -107,7 +107,7 @@ Built with **Rust**, **eframe/egui**, and **sing-box 1.14.x** · Compact `328×4
 Requires **Rust** (`x86_64-pc-windows-gnu` or `x86_64-pc-windows-msvc` toolchain):
 
 ```powershell
-# Check and run unit tests (89 passed)
+# Check and run unit tests (95 passed)
 cargo check --all-targets
 cargo test --no-fail-fast
 
@@ -117,6 +117,10 @@ cargo build --release
 # Assemble a clean portable package in dist\CLIX-portable\
 powershell -ExecutionPolicy Bypass -File scripts\pack_release.ps1
 ```
+
+### Latest Build (2026-12-29)
+- Added `ИСКЛЮЧАТЬ РФ-ТРАФИК (DIRECT)` toggle (`bypass_ru`, enabled by default `true`) as the first item under `# СЕРВИС` in `< OPT`: routes `.ru`, `.рф`, `.su`, `.xn--p1ai` (plus locally cached `geoip-ru` / `geosite-category-ru` `.srs` rulesets prefetched directly in the background into `ruleset/`) to `direct` and resolves them via `local-dns`, preserving the strict `control-in → sniff → hijack-dns → INFRA_NAMES → bypass_ru` rule order.
+- Tests: `95 passed; 0 failed; 3 ignored` · `portable\clix.exe`: `4 033 024` bytes · MD5 `ED72CC085042E7A8DF4E2FD70C0AC464`.
 
 ---
 

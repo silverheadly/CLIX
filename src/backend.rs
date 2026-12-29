@@ -696,6 +696,21 @@ pub fn settings_path() -> PathBuf {
     root_path("settings.json")
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Исключение РФ-трафика включено в настройках; заодно регистрирует каталог баз
+/// `ruleset/` и запускает их фоновую загрузку.
+fn ru_bypass() -> bool {
+    let on = load_settings().bypass_ru;
+    crate::vpn::set_ru_ruleset_dir(root_path("ruleset"));
+    if on {
+        crate::vpn::prefetch_ru_rulesets();
+    }
+    on
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -711,6 +726,9 @@ pub struct AppSettings {
     /// Режим белого списка (`WLIST`): через VPN/WARP идут только выбранные
     /// приложения из списка, а весь остальной трафик идёт напрямую (`direct`).
     pub whitelist_mode: bool,
+    /// Исключать РФ-трафик (домены `.ru`/`.рф`/`.su` и IP России) из VPN/WARP: `direct`.
+    #[serde(default = "default_true")]
+    pub bypass_ru: bool,
     /// Плавные анимации (бегущая строка и прокрутка списков); по умолчанию `false`
     /// — дискретный терминальный режим (по буквам / по строкам).
     pub smooth_animations: bool,
@@ -749,6 +767,7 @@ impl Default for AppSettings {
             accent_color: "#39FF14".into(),
             subscription_token: String::new(),
             whitelist_mode: false,
+            bypass_ru: true,
             smooth_animations: false,
             corner_hide: true,
             last_tunnel_mode: "vpn".into(),
@@ -2293,7 +2312,7 @@ fn warp_route_excludes() -> Vec<String> {
 /// WARP-конфиг с учётом окружения: если Happ запущен и его локальный прокси
 /// слушает 127.0.0.1:10808, приложения, выбранные в Happ («Прокси только для
 /// выбранных приложений»), отправляются через Happ, остальной трафик — в WARP.
-fn warp_config_auto(apps: &[String], whitelist_mode: bool) -> String {
+fn warp_config_auto(apps: &[String], whitelist_mode: bool, bypass_ru: bool) -> String {
     let excludes = warp_route_excludes();
     let happ_port = if port_open(HAPP_LOCAL_PROXY_PORT) {
         Some(HAPP_LOCAL_PROXY_PORT)
@@ -2301,7 +2320,7 @@ fn warp_config_auto(apps: &[String], whitelist_mode: bool) -> String {
         None
     };
     if happ_port.is_none() {
-        return build_warp_config_full_mode(apps, &excludes, None, whitelist_mode);
+        return build_warp_config_full_mode(apps, &excludes, None, whitelist_mode, bypass_ru);
     }
     let mut via_happ: Vec<String> = Vec::new();
     #[cfg(target_os = "windows")]
@@ -2310,7 +2329,7 @@ fn warp_config_auto(apps: &[String], whitelist_mode: bool) -> String {
             via_happ.push(n);
         }
     }
-    build_warp_config_with_happ_mode(apps, &excludes, happ_port, &via_happ, whitelist_mode)
+    build_warp_config_with_happ_mode(apps, &excludes, happ_port, &via_happ, whitelist_mode, bypass_ru)
 }
 
 fn stop_core_locked() {
@@ -2343,7 +2362,7 @@ fn start_warp_locked() -> Result<(), String> {
     save_active_server("");
     ensure_warp_config()?;
     abort_if_shutting_down()?;
-    let cfg = warp_config_auto(&get_direct_apps(), load_settings().whitelist_mode);
+    let cfg = warp_config_auto(&get_direct_apps(), load_settings().whitelist_mode, ru_bypass());
     try_write_utf8(&warp_config_path(), &cfg)
         .map_err(|e| format!("sing-box\\config.json: {}", e))?;
     if shutting_down() {
@@ -2680,7 +2699,7 @@ pub fn start_vpn(server: &VpnServer) -> Result<(), String> {
 fn start_vpn_locked(server: &VpnServer) -> Result<(), String> {
     abort_if_shutting_down()?;
     ensure_root_dirs();
-    let cfg = build_vpn_config_with_mode(server, &get_direct_apps(), load_settings().whitelist_mode)?;
+    let cfg = build_vpn_config_with_mode(server, &get_direct_apps(), load_settings().whitelist_mode, ru_bypass())?;
     // Проверяем конфиг ядром до остановки текущего туннеля (через уникальный
     // временный файл): при ошибке не рвём WARP и не затираем vpn-config.json.
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2801,7 +2820,8 @@ pub fn apply_direct_apps() -> Result<(), String> {
     abort_if_shutting_down()?;
     let apps = get_direct_apps();
     let whitelist = load_settings().whitelist_mode;
-    try_write_utf8(&warp_config_path(), &warp_config_auto(&apps, whitelist))
+    let bypass_ru = ru_bypass();
+    try_write_utf8(&warp_config_path(), &warp_config_auto(&apps, whitelist, bypass_ru))
         .map_err(|e| format!("sing-box\\config.json: {}", e))?;
     // Пересобираем vpn-config.json из активного VpnServer (работает и для
     // WireGuard в `endpoints`, где `outbounds[0]` — `direct`); если активный
@@ -2811,7 +2831,7 @@ pub fn apply_direct_apps() -> Result<(), String> {
         load_vpn_servers()
             .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(active_name.trim()))
-            .and_then(|s| build_vpn_config_with_mode(&s, &apps, whitelist).ok())
+            .and_then(|s| build_vpn_config_with_mode(&s, &apps, whitelist, bypass_ru).ok())
     } else {
         None
     };
@@ -2825,7 +2845,7 @@ pub fn apply_direct_apps() -> Result<(), String> {
                 .and_then(|x| x.as_array())
                 .and_then(|a| a.first())
             {
-                if let Ok(cfg) = build_vpn_config_with_outbound_mode(ob, &apps, whitelist) {
+                if let Ok(cfg) = build_vpn_config_with_outbound_mode(ob, &apps, whitelist, bypass_ru) {
                     try_write_utf8(&vpn_config_path(), &cfg)
                         .map_err(|e| format!("vpn-config.json: {}", e))?;
                 }
@@ -5104,8 +5124,14 @@ mod happ_list_tests {
         assert_eq!(std::mem::size_of::<super::OpenFileNameW>(), 152);
         let def = super::AppSettings::default();
         assert!(!def.whitelist_mode);
+        assert!(def.bypass_ru, "bypass_ru must be enabled by default");
         let old: super::AppSettings = serde_json::from_str("{}").unwrap();
         assert!(!old.whitelist_mode);
+        assert!(old.bypass_ru, "legacy settings.json without bypass_ru => true");
+        let off: super::AppSettings = serde_json::from_str(r#"{"bypass_ru":false}"#).unwrap();
+        assert!(!off.bypass_ru);
+        let cfg = crate::vpn::build_warp_config_full_mode(&[], &[], None, false, def.bypass_ru);
+        assert!(cfg.contains("xn--p1ai"));
         let on: super::AppSettings = serde_json::from_str(r#"{"whitelist_mode":true}"#).unwrap();
         assert!(on.whitelist_mode);
     }

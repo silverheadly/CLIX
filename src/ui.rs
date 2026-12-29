@@ -3625,7 +3625,7 @@ impl App {
         clip: Rect,
         time: f64,
     ) {
-        const CONTENT_H: f32 = 22.0 * HOME_ROW_H;
+        const CONTENT_H: f32 = 23.0 * HOME_ROW_H;
         let ox = origin.x;
         let oy = origin.y;
         let p = ui.painter().with_clip_rect(clip);
@@ -3738,6 +3738,7 @@ impl App {
         let mut do_test = false;
         let mut do_copy = false;
         let mut toggle_autostart = false;
+        let mut toggle_bypass_ru = false;
         let mut toggle_watchdog = false;
         let mut toggle_logs = false;
         let mut toggle_auto = false;
@@ -3756,7 +3757,8 @@ impl App {
         let y_smooth = y_preset + HOME_ROW_H;
         let y_corner_hide = y_smooth + HOME_ROW_H;
         let y_service = y_corner_hide + HOME_ROW_H + BLOCK_GAP;
-        let y_autostart = y_service + HOME_ROW_H;
+        let y_bypass_ru = y_service + HOME_ROW_H;
+        let y_autostart = y_bypass_ru + HOME_ROW_H;
         let y_watchdog = y_autostart + HOME_ROW_H;
         let y_logrot = y_watchdog + HOME_ROW_H;
         let y_autoupd = y_logrot + HOME_ROW_H;
@@ -3868,6 +3870,12 @@ impl App {
                 let _ = text_left(bp, cx, cy(y_service), "# СЕРВИС", &f_md, pal().accent);
                 let svc_rows = [
                     (
+                        "term-opt-bypass-ru",
+                        "ИСКЛЮЧАТЬ РФ-ТРАФИК (DIRECT)",
+                        y_bypass_ru,
+                        self.settings.bypass_ru,
+                    ),
+                    (
                         "term-opt-autostart",
                         "АВТОЗАПУСК",
                         y_autostart,
@@ -3898,6 +3906,7 @@ impl App {
                         && term_toggle_row(ui, ctx, bp, row, Id::new(id), label, on, true)
                     {
                         match id {
+                            "term-opt-bypass-ru" => toggle_bypass_ru = true,
                             "term-opt-autostart" => toggle_autostart = true,
                             "term-opt-watchdog" => toggle_watchdog = true,
                             "term-opt-logrot" => toggle_logs = true,
@@ -4033,6 +4042,16 @@ impl App {
             ctx.request_repaint();
         }
 
+        if toggle_bypass_ru {
+            self.settings.bypass_ru = !self.settings.bypass_ru;
+            self.settings_draft.bypass_ru = self.settings.bypass_ru;
+            self.save_settings_with_toast();
+            // Переприменяем маршруты: пересобирает конфиги и горячо перезапускает
+            // активный VPN/WARP-туннель. Список приложений берём с диска, чтобы не затереть
+            // его, если экран APPS ещё не открывался.
+            self.popup_checked = backend::get_direct_apps().into_iter().collect();
+            self.apply_direct_now();
+        }
         if toggle_autostart {
             self.set_autostart(!self.tray_autostart);
         }

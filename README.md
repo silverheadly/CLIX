@@ -107,7 +107,7 @@
 Требуется установленный **Rust** (toolchain `x86_64-pc-windows-gnu` или `x86_64-pc-windows-msvc`):
 
 ```powershell
-# Проверка и юнит-тесты (89 passed)
+# Проверка и юнит-тесты (95 passed)
 cargo check --all-targets
 cargo test --no-fail-fast
 
@@ -119,9 +119,10 @@ powershell -ExecutionPolicy Bypass -File scripts\pack_release.ps1
 ```
 
 ### Последняя сборка (29.12.2026)
+- В раздел `< OPT` (первым пунктом в секции `# СЕРВИС`) добавлен переключатель `ИСКЛЮЧАТЬ РФ-ТРАФИК (DIRECT)` (`bypass_ru`, включён по умолчанию `true` с нуля): домены `.ru`, `.рф`, `.su`, `.xn--p1ai` и (при наличии локального кеша `ruleset/*.srs`, подгружаемого напрямую в фоне) `geoip-ru` / `geosite-category-ru` идут в `direct` и резолвятся через `local-dns`, с сохранением строгого порядка правил `control-in → sniff → hijack-dns → INFRA_NAMES → bypass_ru`.
 - Настройки WARP перенесены из `< OPT` и переупорядочены во вкладке `< WARP` (`src/ui.rs`): убраны лишние заголовок `# WARP` и подписи `ENDPOINT`/`SNI`, сверху под кнопкой питания расположены поля `> 162.159.198.2` (`endpoint`), `> cloudflare.com` (`sni`), переключатель `HTTP/2 (TCP ВМЕСТО QUIC)` и кнопка `ПЕРЕРЕГИСТРИРОВАТЬ WARP`, а `# СТАТУС` перенесён ниже настроек.
 - WARP: автоматическая первичная регистрация при запуске на чистом профиле (`config.json` отсутствует, пуст или без `private_key`/`access_token`/`id`) — одна попытка на запуск подключения, с текущими endpoint/SNI/HTTP2; при ошибке в статус возвращается понятное сообщение. Работает одинаково из вкладки `< WARP` и с главной кнопки.
-- Тесты: `93 passed; 0 failed` · `portable\clix.exe`: `4 023 808` байт · MD5 `ADE1AB48DC37D0CC00AC073088F41049`.
+- Тесты: `95 passed; 0 failed; 3 ignored` · `portable\clix.exe`: `4 033 024` байт · MD5 `ED72CC085042E7A8DF4E2FD70C0AC464`.
 
 ---
 
